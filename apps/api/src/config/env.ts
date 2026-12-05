@@ -6,6 +6,7 @@ dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 
 const rawEnv = {
   ...process.env,
+  DIRECT_URL: process.env.DIRECT_URL || process.env.DATABASE_URL_UNPOOLED,
   JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET,
   CORS_ORIGINS: process.env.CORS_ORIGINS || process.env.CORS_ORIGIN,
   S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY,
