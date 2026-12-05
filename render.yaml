@@ -48,3 +48,5 @@ services:
         value: "true"
       - key: LOG_LEVEL
         value: info
+      - key: DEMO_OTP_MODE
+        value: "true" # Set to "false" once SMS/WhatsApp webhook is connected

@@ -472,7 +472,7 @@ patientAuthRouter.post(
         phone,
         sent: true,
         expiresInSeconds: 600,
-        ...(env.NODE_ENV === 'development' ? { devOtp: otp } : {}),
+        ...(env.NODE_ENV === 'development' || env.DEMO_OTP_MODE ? { devOtp: otp } : {}),
       },
     });
   })

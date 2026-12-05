@@ -60,6 +60,10 @@ const envSchema = z.object({
   NOTIFICATION_PROVIDER: z.enum(['console', 'webhook']).default('console'),
   NOTIFICATION_WEBHOOK_URL: z.string().optional(),
   NOTIFICATION_WEBHOOK_SECRET: z.string().optional(),
+  DEMO_OTP_MODE: z
+    .string()
+    .transform((v) => v === 'true')
+    .default('false'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });
 
