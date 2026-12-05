@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: arogyacare-clinic-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: >-
+      npm install --include=dev --workspace=@clinic/shared-types --workspace=@clinic/api &&
+      npm --workspace=@clinic/shared-types run build &&
+      npx --workspace=@clinic/api prisma generate &&
+      npx --workspace=@clinic/api prisma migrate deploy &&
+      npm --workspace=@clinic/api run build
+    startCommand: npm --workspace=@clinic/api run start:prod
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: DATABASE_URL
+        sync: false # Neon or Supabase pooled connection string (?pgbouncer=true)
+      - key: DIRECT_URL
+        sync: false # Neon or Supabase direct PostgreSQL connection string for migrations
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAME_SITE
+        value: none
+      - key: CORS_ORIGIN
+        sync: false # e.g. https://your-app.web.app,https://your-app.firebaseapp.com,http://localhost:4200,http://localhost,file://
+      - key: STORAGE_PROVIDER
+        value: s3
+      - key: S3_ENDPOINT
+        sync: false # e.g. https://<project-ref>.supabase.co/storage/v1/s3
+      - key: S3_REGION
+        value: ap-south-1
+      - key: S3_BUCKET
+        value: clinic-documents
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: LOG_LEVEL
+        value: info

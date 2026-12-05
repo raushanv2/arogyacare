@@ -1,0 +1,32 @@
+{
+  "name": "clinic-management-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Production-ready multi-role Clinic Management Application (Web + Cordova Mobile + Express/Prisma API)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace=@clinic/api run dev",
+    "dev:web": "npm --workspace=@clinic/web-mobile run start",
+    "build:shared": "npm --workspace=@clinic/shared-types run build",
+    "build:api": "npm --workspace=@clinic/api run build",
+    "build:web": "npm --workspace=@clinic/web-mobile run build",
+    "build:cordova": "npm --workspace=@clinic/web-mobile run build:cordova",
+    "build:apk": "npm run build:shared && npm --workspace=@clinic/web-mobile run build:cordova -- --base-href ./ && npm --workspace=@clinic/web-mobile run cordova:android",
+    "deploy:web": "npm run build:shared && npm run build:web && firebase deploy --only hosting",
+    "build:android": "npm --workspace=@clinic/web-mobile run build:android",
+    "build:ios": "npm --workspace=@clinic/web-mobile run build:ios",
+    "prisma:generate": "npm --workspace=@clinic/api run prisma:generate",
+    "prisma:migrate": "npm --workspace=@clinic/api run prisma:migrate",
+    "prisma:seed": "npm --workspace=@clinic/api run prisma:seed",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f api"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}
