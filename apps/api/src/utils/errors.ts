@@ -41,3 +41,22 @@ export class ConflictError extends AppError {
     super(409, 'CONFLICT', message, details);
   }
 }
+
+export class PdfGenerationError extends AppError {
+  constructor(message: string, details?: unknown) {
+    super(500, 'PDF_ERROR', message, {
+      stage: 'PDF_ERROR',
+      ...(details && typeof details === 'object' ? details : {}),
+    });
+  }
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function assertValidUuid(value: unknown, fieldName = 'ID'): string {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw || !UUID_PATTERN.test(raw)) {
+    throw new BadRequestError(`Invalid ${fieldName}`);
+  }
+  return raw;
+}

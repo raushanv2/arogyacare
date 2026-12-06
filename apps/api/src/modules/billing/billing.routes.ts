@@ -5,9 +5,9 @@ import { prisma } from '../../config/prisma';
 import { authenticate, requireRoles, resolveClinicId } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { recordAuditLog } from '../../services/audit.service';
-import { generateInvoicePdf } from '../../services/pdf.service';
+import { buildInvoicePdfFromRecord } from '../../services/pdf.service';
 import { asyncHandler } from '../../utils/asyncHandler';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../utils/errors';
+import { assertValidUuid, BadRequestError, ForbiddenError, NotFoundError, PdfGenerationError } from '../../utils/errors';
 import { deliverGeneratedPdf } from '../../utils/pdfResponse';
 import { createInvoiceSchema, recordPaymentSchema } from './billing.schema';
 
@@ -304,8 +304,9 @@ billingRouter.get(
   requireRoles(Role.SUPER_ADMIN, Role.CLINIC_ADMIN, Role.RECEPTIONIST, Role.DOCTOR),
   asyncHandler(async (req, res) => {
     const clinicId = resolveClinicId(req);
+    const invoiceId = assertValidUuid(req.params.id, 'invoice ID');
     const invoice = await prisma.invoice.findFirst({
-      where: { id: String(req.params.id), clinicId, deletedAt: null },
+      where: { id: invoiceId, clinicId, deletedAt: null },
       include: {
         clinic: true,
         patient: true,
@@ -316,47 +317,15 @@ billingRouter.get(
     });
     if (!invoice) throw new NotFoundError('Invoice not found');
 
-    const pdfBuffer = await generateInvoicePdf({
-      clinic: invoice.clinic,
-      patient: {
-        patientCode: invoice.patient.patientCode,
-        fullName: invoice.patient.fullName,
-        phone: invoice.patient.phone,
-        address: invoice.patient.address,
-      },
-      doctorName: invoice.doctor?.user.fullName ?? null,
-      invoice: {
-        invoiceNumber: invoice.invoiceNumber,
-        invoiceDate: invoice.invoiceDate,
-        status: invoice.status,
-        subtotal: invoice.subtotal.toFixed(2),
-        discountAmount: invoice.discountAmount.toFixed(2),
-        taxableAmount: invoice.taxableAmount.toFixed(2),
-        cgstAmount: invoice.cgstAmount.toFixed(2),
-        sgstAmount: invoice.sgstAmount.toFixed(2),
-        igstAmount: invoice.igstAmount.toFixed(2),
-        totalTaxAmount: invoice.totalTaxAmount.toFixed(2),
-        grandTotal: invoice.grandTotal.toFixed(2),
-        paidAmount: invoice.paidAmount.toFixed(2),
-        balanceDue: invoice.balanceDue.toFixed(2),
-        items: invoice.items.map((item) => ({
-          description: item.description,
-          hsnSacCode: item.hsnSacCode,
-          quantity: item.quantity,
-          unitPrice: item.unitPrice.toFixed(2),
-          gstRatePercent: item.gstRatePercent.toFixed(2),
-          taxAmount: item.taxAmount.toFixed(2),
-          lineTotal: item.lineTotal.toFixed(2),
-        })),
-        payments: invoice.payments.map((p) => ({
-          receiptNumber: p.receiptNumber,
-          paidAt: p.paidAt,
-          mode: p.mode,
-          amount: p.amount.toFixed(2),
-          referenceNumber: p.referenceNumber,
-        })),
-      },
-    });
+    let pdfBuffer: Buffer;
+    try {
+      pdfBuffer = await buildInvoicePdfFromRecord(invoice);
+    } catch (err) {
+      if (err instanceof PdfGenerationError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `Failed to build invoice PDF: ${err.message}` : 'Failed to build invoice PDF'
+      );
+    }
 
     await recordAuditLog({
       clinicId,

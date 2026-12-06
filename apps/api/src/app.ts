@@ -94,7 +94,9 @@ export function createApp() {
 
   app.use(env.API_PREFIX, api);
 
-  // Unified consultation/prescription, patient portal, and webhook routes mounted at /api/*
+  // Unified consultation/prescription, EMR, billing, patient portal, and webhook routes mounted at /api/*
+  app.use('/api/emr', emrRouter);
+  app.use('/api/billing', billingRouter);
   app.use('/api/medicines', medicinesSearchRouter);
   app.use('/api/consultations', consultationRouter);
   app.use('/api/prescriptions', prescriptionsActionRouter);

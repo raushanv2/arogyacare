@@ -17,14 +17,14 @@ import { Readable } from 'stream';
 import { logger } from '../../config/logger';
 import { prisma } from '../../config/prisma';
 import { recordAuditLog } from '../../services/audit.service';
-import { generatePrescriptionPdf } from '../../services/pdf.service';
+import { computeAgeYears, generatePrescriptionPdf } from '../../services/pdf.service';
 import { storageService } from '../../services/storage';
 import {
   broadcastDoctorQueueState,
   emitPrescriptionDeliveryUpdate,
   emitQueueUpdate,
 } from '../../sockets/queue.socket';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
+import { ConflictError, ForbiddenError, NotFoundError, PdfGenerationError } from '../../utils/errors';
 import { whatsappCloudService } from '../whatsapp/whatsapp.service';
 
 async function streamToBuffer(stream: Readable): Promise<Buffer> {
@@ -102,19 +102,16 @@ export async function buildPrescriptionPdfBuffer(prescriptionId: string) {
   });
   if (!rx) throw new NotFoundError('Prescription not found');
 
-  const ageYears = Math.max(
-    0,
-    Math.floor((Date.now() - rx.patient.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000))
-  );
-  const vitals = rx.consultation.appointment.vitalRecord;
+  const ageYears = computeAgeYears(rx.patient?.dateOfBirth);
+  const vitals = rx.consultation?.appointment?.vitalRecord ?? null;
 
   const pdfBuffer = await generatePrescriptionPdf({
     clinic: rx.clinic,
     doctor: {
-      fullName: rx.doctor.user.fullName,
-      qualification: rx.doctor.qualification,
-      specialization: rx.doctor.specialization,
-      registrationNumber: rx.doctor.registrationNumber,
+      fullName: rx.doctor?.user?.fullName ?? 'Attending Doctor',
+      qualification: rx.doctor?.qualification,
+      specialization: rx.doctor?.specialization,
+      registrationNumber: rx.doctor?.registrationNumber,
     },
     patient: {
       patientCode: rx.patient.patientCode,
@@ -123,7 +120,7 @@ export async function buildPrescriptionPdfBuffer(prescriptionId: string) {
       gender: rx.patient.gender,
       phone: rx.patient.phone,
       bloodGroup: rx.patient.bloodGroup,
-      allergies: rx.patient.allergies.map((a) => `${a.allergenName} (${a.severity})`),
+      allergies: (rx.patient.allergies || []).map((a) => `${a.allergenName} (${a.severity})`),
     },
     vitals: vitals
       ? {
@@ -140,25 +137,27 @@ export async function buildPrescriptionPdfBuffer(prescriptionId: string) {
       prescriptionNumber: rx.prescriptionNumber,
       verificationCode: rx.verificationCode,
       issuedAt: rx.issuedAt,
-      chiefComplaints: rx.consultation.chiefComplaints,
-      diagnosisTags: rx.consultation.diagnosisTags,
-      examinationNotes: rx.consultation.examinationNotes,
-      advice: rx.consultation.advice,
-      followUpDate: rx.consultation.followUpDate,
-      items: rx.items.map((item) => ({
+      chiefComplaints: rx.consultation?.chiefComplaints ?? '',
+      diagnosisTags: rx.consultation?.diagnosisTags ?? [],
+      examinationNotes: rx.consultation?.examinationNotes,
+      advice: rx.consultation?.advice,
+      followUpDate: rx.consultation?.followUpDate,
+      items: (rx.items || []).map((item) => ({
         drugName: item.drugName,
         genericName: item.genericName,
         strength: item.strength,
         dosageForm: item.dosageForm,
         frequency: item.frequency,
         durationDays: item.durationDays,
+        quantity: item.quantity,
         foodInstruction: item.foodInstruction,
         instructions: item.instructions,
       })),
     },
   });
 
-  const datePart = rx.issuedAt.toISOString().slice(0, 10);
+  const issued = rx.issuedAt ? new Date(rx.issuedAt) : new Date();
+  const datePart = Number.isNaN(issued.getTime()) ? new Date().toISOString().slice(0, 10) : issued.toISOString().slice(0, 10);
   const filename = `Prescription_${rx.patient.patientCode}_${datePart}.pdf`;
   const storageKey = `${rx.clinicId}/prescriptions/${rx.prescriptionNumber}.pdf`;
 
@@ -209,23 +208,37 @@ export async function dispatchPrescriptionWhatsapp(params: {
     }
 
     const regenerated = await buildPrescriptionPdfBuffer(loaded.id);
-    const stored = await storageService.putObject({
-      key: regenerated.storageKey,
-      buffer: regenerated.pdfBuffer,
-      mimeType: 'application/pdf',
-    });
+    let storedKey: string | null = regenerated.storageKey;
+    let storedUrl: string = `/api/v1/prescriptions/${loaded.id}/pdf`;
+
+    try {
+      const stored = await storageService.putObject({
+        key: regenerated.storageKey,
+        buffer: regenerated.pdfBuffer,
+        mimeType: 'application/pdf',
+      });
+      storedKey = stored.key;
+      storedUrl = stored.url ?? storedUrl;
+    } catch (storageErr) {
+      logger.warn(
+        { err: storageErr, prescriptionId: loaded.id },
+        'Storage upload failed during WhatsApp dispatch; continuing with in-memory PDF buffer'
+      );
+      storedKey = null;
+    }
+
     await prisma.prescription.update({
       where: { id: loaded.id },
       data: {
-        pdfStorageKey: stored.key,
-        pdfUrl: stored.url ?? `/api/v1/emr/prescriptions/${loaded.id}/pdf`,
+        pdfStorageKey: storedKey,
+        pdfUrl: storedUrl,
       },
     });
     return {
       rx: loaded,
       pdfBuffer: regenerated.pdfBuffer,
       filename: regenerated.filename,
-      storageKey: stored.key,
+      storageKey: storedKey || regenerated.storageKey,
     };
   })();
 
@@ -592,19 +605,42 @@ export async function saveConsultationAndDeliverPrescription(
 
   let finalPrescription = result.prescription;
   if (finalPrescription) {
-    // 2. Generate PDF & 3. Upload to configured cloud/local storage
-    const built = await buildPrescriptionPdfBuffer(finalPrescription.id);
-    const stored = await storageService.putObject({
-      key: built.storageKey,
-      buffer: built.pdfBuffer,
-      mimeType: 'application/pdf',
-    });
+    // 2. Generate PDF & 3. Upload to configured cloud/local storage with graceful fallback
+    let built: Awaited<ReturnType<typeof buildPrescriptionPdfBuffer>>;
+    try {
+      built = await buildPrescriptionPdfBuffer(finalPrescription.id);
+    } catch (err) {
+      logger.error({ err, prescriptionId: finalPrescription.id }, 'PDF build failed during Rx save');
+      if (err instanceof PdfGenerationError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `PDF generation failed: ${err.message}` : 'PDF generation failed'
+      );
+    }
+
+    let pdfStorageKey: string | null = built.storageKey;
+    let pdfUrl: string = `/api/v1/prescriptions/${finalPrescription.id}/pdf`;
+
+    try {
+      const stored = await storageService.putObject({
+        key: built.storageKey,
+        buffer: built.pdfBuffer,
+        mimeType: 'application/pdf',
+      });
+      pdfStorageKey = stored.key;
+      pdfUrl = stored.url ?? pdfUrl;
+    } catch (storageErr) {
+      logger.warn(
+        { err: storageErr, prescriptionId: finalPrescription.id, storageKey: built.storageKey },
+        'Storage upload failed after saving Rx; falling back to direct API PDF route'
+      );
+      pdfStorageKey = null;
+    }
 
     finalPrescription = await prisma.prescription.update({
       where: { id: finalPrescription.id },
       data: {
-        pdfStorageKey: stored.key,
-        pdfUrl: stored.url ?? `/api/v1/emr/prescriptions/${finalPrescription.id}/pdf`,
+        pdfStorageKey,
+        pdfUrl,
       },
       include: { items: { orderBy: { sortOrder: 'asc' } } },
     });

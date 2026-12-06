@@ -16,18 +16,21 @@ import { prisma } from '../../config/prisma';
 import { authenticatePatient } from '../../middleware/patientAuth';
 import { validate } from '../../middleware/validate';
 import { notificationService } from '../../services/notification.service';
-import { generateInvoicePdf, generatePrescriptionPdf } from '../../services/pdf.service';
+import { buildInvoicePdfFromRecord } from '../../services/pdf.service';
 import { storageService } from '../../services/storage';
 import { broadcastDoctorQueueState, emitQueueUpdate } from '../../sockets/queue.socket';
 import { asyncHandler } from '../../utils/asyncHandler';
 import {
+  assertValidUuid,
   BadRequestError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  PdfGenerationError,
   UnauthorizedError,
 } from '../../utils/errors';
 import { deliverGeneratedPdf } from '../../utils/pdfResponse';
+import { buildPrescriptionPdfBuffer } from '../consultation/consultation.service';
 import { normalizePhone } from '../../utils/phone';
 import {
   addFamilyMemberSchema,
@@ -347,85 +350,40 @@ publicPortalRouter.post(
 publicPortalRouter.get(
   '/track/:trackingToken/prescription-pdf',
   asyncHandler(async (req, res) => {
-    const trackingToken = String(req.params.trackingToken);
+    const trackingToken = String(req.params.trackingToken || '').trim();
+    if (!trackingToken || trackingToken === 'undefined' || trackingToken === 'null') {
+      throw new BadRequestError('Invalid tracking token');
+    }
+
     const appt = await prisma.appointment.findUnique({
       where: { publicTrackingToken: trackingToken },
-      include: {
-        clinic: true,
-        patient: { include: { allergies: { where: { isActive: true, deletedAt: null } } } },
-        doctor: { include: { user: { select: { fullName: true } } } },
-        vitalRecord: true,
+      select: {
+        deletedAt: true,
         consultation: {
-          include: {
-            prescription: { include: { items: { orderBy: { sortOrder: 'asc' } } } },
+          select: {
+            prescription: { select: { id: true, deletedAt: true } },
           },
         },
       },
     });
-    if (!appt || appt.deletedAt || !appt.consultation?.prescription) {
+    if (!appt || appt.deletedAt || !appt.consultation?.prescription || appt.consultation.prescription.deletedAt) {
       throw new NotFoundError('Signed prescription is not yet available');
     }
 
-    const rx = appt.consultation.prescription;
-    const ageYears = Math.max(
-      0,
-      Math.floor((Date.now() - appt.patient.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000))
-    );
-
-    const pdfBuffer = await generatePrescriptionPdf({
-      clinic: appt.clinic,
-      doctor: {
-        fullName: appt.doctor.user.fullName,
-        qualification: appt.doctor.qualification,
-        specialization: appt.doctor.specialization,
-        registrationNumber: appt.doctor.registrationNumber,
-      },
-      patient: {
-        patientCode: appt.patient.patientCode,
-        fullName: appt.patient.fullName,
-        ageYears,
-        gender: appt.patient.gender,
-        phone: appt.patient.phone,
-        bloodGroup: appt.patient.bloodGroup,
-        allergies: appt.patient.allergies.map((a) => `${a.allergenName} (${a.severity})`),
-      },
-      vitals: appt.vitalRecord
-        ? {
-            systolicBp: appt.vitalRecord.systolicBp,
-            diastolicBp: appt.vitalRecord.diastolicBp,
-            pulseBpm: appt.vitalRecord.pulseBpm,
-            temperatureF: appt.vitalRecord.temperatureF?.toString() ?? null,
-            spo2Percent: appt.vitalRecord.spo2Percent,
-            weightKg: appt.vitalRecord.weightKg?.toString() ?? null,
-            bmi: appt.vitalRecord.bmi?.toString() ?? null,
-          }
-        : null,
-      prescription: {
-        prescriptionNumber: rx.prescriptionNumber,
-        verificationCode: rx.verificationCode,
-        issuedAt: rx.issuedAt,
-        chiefComplaints: appt.consultation.chiefComplaints,
-        diagnosisTags: appt.consultation.diagnosisTags,
-        examinationNotes: appt.consultation.examinationNotes,
-        advice: appt.consultation.advice,
-        followUpDate: appt.consultation.followUpDate,
-        items: rx.items.map((item) => ({
-          drugName: item.drugName,
-          genericName: item.genericName,
-          strength: item.strength,
-          dosageForm: item.dosageForm,
-          frequency: item.frequency,
-          durationDays: item.durationDays,
-          foodInstruction: item.foodInstruction,
-          instructions: item.instructions,
-        })),
-      },
-    });
+    let built: Awaited<ReturnType<typeof buildPrescriptionPdfBuffer>>;
+    try {
+      built = await buildPrescriptionPdfBuffer(appt.consultation.prescription.id);
+    } catch (err) {
+      if (err instanceof PdfGenerationError || err instanceof NotFoundError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `Failed to build prescription PDF: ${err.message}` : 'Failed to build prescription PDF'
+      );
+    }
 
     await deliverGeneratedPdf(req, res, {
-      storageKey: `${appt.clinicId}/prescriptions/${rx.prescriptionNumber}.pdf`,
-      filename: `${rx.prescriptionNumber}.pdf`,
-      pdfBuffer,
+      storageKey: built.storageKey,
+      filename: built.filename,
+      pdfBuffer: built.pdfBuffer,
     });
   })
 );
@@ -811,79 +769,28 @@ patientPortalRouter.get(
   '/prescriptions/:prescriptionId/pdf',
   asyncHandler(async (req, res) => {
     const phone = req.patientUser!.phone;
+    const prescriptionId = assertValidUuid(req.params.prescriptionId, 'prescription ID');
     const rx = await prisma.prescription.findFirst({
-      where: { id: String(req.params.prescriptionId), deletedAt: null },
-      include: {
-        clinic: true,
-        patient: { include: { allergies: { where: { isActive: true, deletedAt: null } } } },
-        doctor: { include: { user: { select: { fullName: true } } } },
-        consultation: { include: { appointment: { include: { vitalRecord: true } } } },
-        items: { orderBy: { sortOrder: 'asc' } },
-      },
+      where: { id: prescriptionId, deletedAt: null },
+      select: { id: true, patient: { select: { phone: true } } },
     });
     if (!rx) throw new NotFoundError('Prescription not found');
     if (rx.patient.phone !== phone) throw new ForbiddenError('Access denied');
 
-    const ageYears = Math.max(
-      0,
-      Math.floor((Date.now() - rx.patient.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000))
-    );
-    const vitals = rx.consultation.appointment.vitalRecord;
-
-    const pdfBuffer = await generatePrescriptionPdf({
-      clinic: rx.clinic,
-      doctor: {
-        fullName: rx.doctor.user.fullName,
-        qualification: rx.doctor.qualification,
-        specialization: rx.doctor.specialization,
-        registrationNumber: rx.doctor.registrationNumber,
-      },
-      patient: {
-        patientCode: rx.patient.patientCode,
-        fullName: rx.patient.fullName,
-        ageYears,
-        gender: rx.patient.gender,
-        phone: rx.patient.phone,
-        bloodGroup: rx.patient.bloodGroup,
-        allergies: rx.patient.allergies.map((a) => `${a.allergenName} (${a.severity})`),
-      },
-      vitals: vitals
-        ? {
-            systolicBp: vitals.systolicBp,
-            diastolicBp: vitals.diastolicBp,
-            pulseBpm: vitals.pulseBpm,
-            temperatureF: vitals.temperatureF?.toString() ?? null,
-            spo2Percent: vitals.spo2Percent,
-            weightKg: vitals.weightKg?.toString() ?? null,
-            bmi: vitals.bmi?.toString() ?? null,
-          }
-        : null,
-      prescription: {
-        prescriptionNumber: rx.prescriptionNumber,
-        verificationCode: rx.verificationCode,
-        issuedAt: rx.issuedAt,
-        chiefComplaints: rx.consultation.chiefComplaints,
-        diagnosisTags: rx.consultation.diagnosisTags,
-        examinationNotes: rx.consultation.examinationNotes,
-        advice: rx.consultation.advice,
-        followUpDate: rx.consultation.followUpDate,
-        items: rx.items.map((item) => ({
-          drugName: item.drugName,
-          genericName: item.genericName,
-          strength: item.strength,
-          dosageForm: item.dosageForm,
-          frequency: item.frequency,
-          durationDays: item.durationDays,
-          foodInstruction: item.foodInstruction,
-          instructions: item.instructions,
-        })),
-      },
-    });
+    let built: Awaited<ReturnType<typeof buildPrescriptionPdfBuffer>>;
+    try {
+      built = await buildPrescriptionPdfBuffer(rx.id);
+    } catch (err) {
+      if (err instanceof PdfGenerationError || err instanceof NotFoundError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `Failed to build prescription PDF: ${err.message}` : 'Failed to build prescription PDF'
+      );
+    }
 
     await deliverGeneratedPdf(req, res, {
-      storageKey: `${rx.clinicId}/prescriptions/${rx.prescriptionNumber}.pdf`,
-      filename: `${rx.prescriptionNumber}.pdf`,
-      pdfBuffer,
+      storageKey: built.storageKey,
+      filename: built.filename,
+      pdfBuffer: built.pdfBuffer,
     });
   })
 );
@@ -892,8 +799,9 @@ patientPortalRouter.get(
   '/invoices/:invoiceId/pdf',
   asyncHandler(async (req, res) => {
     const phone = req.patientUser!.phone;
+    const invoiceId = assertValidUuid(req.params.invoiceId, 'invoice ID');
     const invoice = await prisma.invoice.findFirst({
-      where: { id: String(req.params.invoiceId), deletedAt: null },
+      where: { id: invoiceId, deletedAt: null },
       include: {
         clinic: true,
         patient: true,
@@ -905,47 +813,15 @@ patientPortalRouter.get(
     if (!invoice) throw new NotFoundError('Invoice not found');
     if (invoice.patient.phone !== phone) throw new ForbiddenError('Access denied');
 
-    const pdfBuffer = await generateInvoicePdf({
-      clinic: invoice.clinic,
-      patient: {
-        patientCode: invoice.patient.patientCode,
-        fullName: invoice.patient.fullName,
-        phone: invoice.patient.phone,
-        address: invoice.patient.address,
-      },
-      doctorName: invoice.doctor?.user.fullName ?? null,
-      invoice: {
-        invoiceNumber: invoice.invoiceNumber,
-        invoiceDate: invoice.invoiceDate,
-        status: invoice.status,
-        subtotal: invoice.subtotal.toFixed(2),
-        discountAmount: invoice.discountAmount.toFixed(2),
-        taxableAmount: invoice.taxableAmount.toFixed(2),
-        cgstAmount: invoice.cgstAmount.toFixed(2),
-        sgstAmount: invoice.sgstAmount.toFixed(2),
-        igstAmount: invoice.igstAmount.toFixed(2),
-        totalTaxAmount: invoice.totalTaxAmount.toFixed(2),
-        grandTotal: invoice.grandTotal.toFixed(2),
-        paidAmount: invoice.paidAmount.toFixed(2),
-        balanceDue: invoice.balanceDue.toFixed(2),
-        items: invoice.items.map((item) => ({
-          description: item.description,
-          hsnSacCode: item.hsnSacCode,
-          quantity: item.quantity,
-          unitPrice: item.unitPrice.toFixed(2),
-          gstRatePercent: item.gstRatePercent.toFixed(2),
-          taxAmount: item.taxAmount.toFixed(2),
-          lineTotal: item.lineTotal.toFixed(2),
-        })),
-        payments: invoice.payments.map((p) => ({
-          receiptNumber: p.receiptNumber,
-          paidAt: p.paidAt,
-          mode: p.mode,
-          amount: p.amount.toFixed(2),
-          referenceNumber: p.referenceNumber,
-        })),
-      },
-    });
+    let pdfBuffer: Buffer;
+    try {
+      pdfBuffer = await buildInvoicePdfFromRecord(invoice);
+    } catch (err) {
+      if (err instanceof PdfGenerationError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `Failed to build invoice PDF: ${err.message}` : 'Failed to build invoice PDF'
+      );
+    }
 
     await deliverGeneratedPdf(req, res, {
       storageKey: `${invoice.clinicId}/invoices/${invoice.invoiceNumber}.pdf`,

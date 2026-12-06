@@ -5,7 +5,7 @@ import { prisma } from '../../config/prisma';
 import { authenticate, requireRoles, resolveClinicId } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { asyncHandler } from '../../utils/asyncHandler';
-import { NotFoundError } from '../../utils/errors';
+import { assertValidUuid, NotFoundError, PdfGenerationError } from '../../utils/errors';
 import { deliverGeneratedPdf } from '../../utils/pdfResponse';
 import {
   buildPrescriptionPdfBuffer,
@@ -237,7 +237,7 @@ prescriptionsActionRouter.get(
   requireRoles(Role.SUPER_ADMIN, Role.CLINIC_ADMIN, Role.DOCTOR, Role.RECEPTIONIST, Role.NURSE),
   asyncHandler(async (req, res) => {
     const clinicId = resolveClinicId(req);
-    const prescriptionId = String(req.params.id);
+    const prescriptionId = assertValidUuid(req.params.id, 'prescription ID');
 
     const existing = await prisma.prescription.findFirst({
       where: { id: prescriptionId, clinicId, deletedAt: null },
@@ -245,7 +245,15 @@ prescriptionsActionRouter.get(
     });
     if (!existing) throw new NotFoundError('Prescription not found');
 
-    const built = await buildPrescriptionPdfBuffer(existing.id);
+    let built: Awaited<ReturnType<typeof buildPrescriptionPdfBuffer>>;
+    try {
+      built = await buildPrescriptionPdfBuffer(existing.id);
+    } catch (err) {
+      if (err instanceof PdfGenerationError || err instanceof NotFoundError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `Failed to build prescription PDF: ${err.message}` : 'Failed to build prescription PDF'
+      );
+    }
 
     await deliverGeneratedPdf(req, res, {
       storageKey: built.storageKey,

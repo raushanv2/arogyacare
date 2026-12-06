@@ -5,12 +5,12 @@ import { prisma } from '../../config/prisma';
 import { authenticate, requireRoles, resolveClinicId } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import { recordAuditLog } from '../../services/audit.service';
-import { generatePrescriptionPdf } from '../../services/pdf.service';
 import { broadcastDoctorQueueState, emitQueueUpdate } from '../../sockets/queue.socket';
 import { asyncHandler } from '../../utils/asyncHandler';
-import { NotFoundError } from '../../utils/errors';
+import { assertValidUuid, NotFoundError, PdfGenerationError } from '../../utils/errors';
 import { deliverGeneratedPdf } from '../../utils/pdfResponse';
 import {
+  buildPrescriptionPdfBuffer,
   detectAllergyConflicts,
   saveConsultationAndDeliverPrescription,
 } from '../consultation/consultation.service';
@@ -187,78 +187,23 @@ emrRouter.get(
   '/prescriptions/:prescriptionId/pdf',
   asyncHandler(async (req, res) => {
     const clinicId = resolveClinicId(req);
+    const prescriptionId = assertValidUuid(req.params.prescriptionId, 'prescription ID');
     const rx = await prisma.prescription.findFirst({
-      where: { id: String(req.params.prescriptionId), clinicId, deletedAt: null },
-      include: {
-        clinic: true,
-        patient: { include: { allergies: { where: { isActive: true, deletedAt: null } } } },
-        doctor: { include: { user: { select: { fullName: true } } } },
-        consultation: {
-          include: {
-            appointment: { include: { vitalRecord: true } },
-          },
-        },
-        items: { orderBy: { sortOrder: 'asc' } },
-      },
+      where: { id: prescriptionId, clinicId, deletedAt: null },
+      select: { id: true, patientId: true },
     });
 
     if (!rx) throw new NotFoundError('Prescription not found');
 
-    const ageYears = Math.max(
-      0,
-      Math.floor((Date.now() - rx.patient.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000))
-    );
-
-    const vitals = rx.consultation.appointment.vitalRecord;
-    const pdfBuffer = await generatePrescriptionPdf({
-      clinic: rx.clinic,
-      doctor: {
-        fullName: rx.doctor.user.fullName,
-        qualification: rx.doctor.qualification,
-        specialization: rx.doctor.specialization,
-        registrationNumber: rx.doctor.registrationNumber,
-      },
-      patient: {
-        patientCode: rx.patient.patientCode,
-        fullName: rx.patient.fullName,
-        ageYears,
-        gender: rx.patient.gender,
-        phone: rx.patient.phone,
-        bloodGroup: rx.patient.bloodGroup,
-        allergies: rx.patient.allergies.map((a) => `${a.allergenName} (${a.severity})`),
-      },
-      vitals: vitals
-        ? {
-            systolicBp: vitals.systolicBp,
-            diastolicBp: vitals.diastolicBp,
-            pulseBpm: vitals.pulseBpm,
-            temperatureF: vitals.temperatureF?.toString() ?? null,
-            spo2Percent: vitals.spo2Percent,
-            weightKg: vitals.weightKg?.toString() ?? null,
-            bmi: vitals.bmi?.toString() ?? null,
-          }
-        : null,
-      prescription: {
-        prescriptionNumber: rx.prescriptionNumber,
-        verificationCode: rx.verificationCode,
-        issuedAt: rx.issuedAt,
-        chiefComplaints: rx.consultation.chiefComplaints,
-        diagnosisTags: rx.consultation.diagnosisTags,
-        examinationNotes: rx.consultation.examinationNotes,
-        advice: rx.consultation.advice,
-        followUpDate: rx.consultation.followUpDate,
-        items: rx.items.map((item) => ({
-          drugName: item.drugName,
-          genericName: item.genericName,
-          strength: item.strength,
-          dosageForm: item.dosageForm,
-          frequency: item.frequency,
-          durationDays: item.durationDays,
-          foodInstruction: item.foodInstruction,
-          instructions: item.instructions,
-        })),
-      },
-    });
+    let built: Awaited<ReturnType<typeof buildPrescriptionPdfBuffer>>;
+    try {
+      built = await buildPrescriptionPdfBuffer(rx.id);
+    } catch (err) {
+      if (err instanceof PdfGenerationError || err instanceof NotFoundError) throw err;
+      throw new PdfGenerationError(
+        err instanceof Error ? `Failed to build prescription PDF: ${err.message}` : 'Failed to build prescription PDF'
+      );
+    }
 
     await recordAuditLog({
       clinicId,
@@ -272,9 +217,9 @@ emrRouter.get(
     });
 
     await deliverGeneratedPdf(req, res, {
-      storageKey: `${clinicId}/prescriptions/${rx.prescriptionNumber}.pdf`,
-      filename: `${rx.prescriptionNumber}.pdf`,
-      pdfBuffer,
+      storageKey: built.storageKey,
+      filename: built.filename,
+      pdfBuffer: built.pdfBuffer,
     });
   })
 );
