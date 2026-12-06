@@ -171,6 +171,47 @@ appointmentsRouter.get(
   })
 );
 
+// Fetch single appointment with patient, allergies, vitals, and consultation/Rx status
+appointmentsRouter.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const clinicId = resolveClinicId(req);
+    const appt = await prisma.appointment.findFirst({
+      where: { id: String(req.params.id), clinicId, deletedAt: null },
+      include: {
+        patient: {
+          select: {
+            id: true,
+            patientCode: true,
+            fullName: true,
+            phone: true,
+            gender: true,
+            dateOfBirth: true,
+            bloodGroup: true,
+            chronicConditions: true,
+            allergies: { where: { isActive: true, deletedAt: null } },
+          },
+        },
+        doctor: {
+          include: {
+            user: { select: { id: true, fullName: true } },
+          },
+        },
+        vitalRecord: true,
+        consultation: {
+          include: {
+            prescription: {
+              include: { items: { orderBy: { sortOrder: 'asc' } } },
+            },
+          },
+        },
+      },
+    });
+    if (!appt) throw new NotFoundError('Appointment not found');
+    res.json({ success: true, data: appt });
+  })
+);
+
 // Book appointment (or Walk-in with immediate check-in) with DB-level double-booking protection
 appointmentsRouter.post(
   '/',

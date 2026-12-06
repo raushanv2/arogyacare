@@ -6,16 +6,113 @@ import { authenticate, requireRoles, resolveClinicId } from '../../middleware/au
 import { validate } from '../../middleware/validate';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { NotFoundError } from '../../utils/errors';
+import { deliverGeneratedPdf } from '../../utils/pdfResponse';
 import {
+  buildPrescriptionPdfBuffer,
   dispatchPrescriptionWhatsapp,
   saveConsultationAndDeliverPrescription,
 } from './consultation.service';
 
 export const consultationRouter = Router();
 export const prescriptionsActionRouter = Router();
+export const medicinesSearchRouter = Router();
 
 consultationRouter.use(authenticate);
 prescriptionsActionRouter.use(authenticate);
+medicinesSearchRouter.use(authenticate);
+
+/**
+ * GET /api/medicines?q=...
+ * Search clinic + global medicine catalog for e-Rx autocomplete.
+ */
+medicinesSearchRouter.get(
+  '/',
+  requireRoles(Role.SUPER_ADMIN, Role.CLINIC_ADMIN, Role.DOCTOR, Role.NURSE),
+  asyncHandler(async (req, res) => {
+    const clinicId = resolveClinicId(req, req.query.clinicId as string | undefined);
+    const q = ((req.query.q as string) || '').trim();
+
+    const medicines = await prisma.medicineCatalog.findMany({
+      where: {
+        deletedAt: null,
+        isActive: true,
+        OR: [{ clinicId: null }, { clinicId }],
+        ...(q
+          ? {
+              AND: [
+                {
+                  OR: [
+                    { brandName: { contains: q, mode: 'insensitive' } },
+                    { genericName: { contains: q, mode: 'insensitive' } },
+                    { drugClass: { contains: q, mode: 'insensitive' } },
+                  ],
+                },
+              ],
+            }
+          : {}),
+      },
+      take: 30,
+      orderBy: { brandName: 'asc' },
+    });
+
+    res.json({ success: true, data: medicines });
+  })
+);
+
+/**
+ * GET /api/consultations/:appointmentId/prescription
+ * Fetch appointment context + existing consultation & prescription (items + WhatsApp delivery status).
+ */
+consultationRouter.get(
+  '/:appointmentId/prescription',
+  requireRoles(Role.SUPER_ADMIN, Role.CLINIC_ADMIN, Role.DOCTOR, Role.NURSE, Role.RECEPTIONIST),
+  asyncHandler(async (req, res) => {
+    const clinicId = resolveClinicId(req);
+    const appointmentId = String(req.params.appointmentId);
+
+    const appointment = await prisma.appointment.findFirst({
+      where: { id: appointmentId, clinicId, deletedAt: null },
+      include: {
+        patient: {
+          select: {
+            id: true,
+            patientCode: true,
+            fullName: true,
+            phone: true,
+            gender: true,
+            dateOfBirth: true,
+            bloodGroup: true,
+            chronicConditions: true,
+            whatsappOptIn: true,
+            allergies: { where: { isActive: true, deletedAt: null } },
+          },
+        },
+        doctor: {
+          include: { user: { select: { id: true, fullName: true } } },
+        },
+        vitalRecord: true,
+        consultation: {
+          include: {
+            prescription: {
+              include: { items: { orderBy: { sortOrder: 'asc' } } },
+            },
+          },
+        },
+      },
+    });
+
+    if (!appointment) throw new NotFoundError('Appointment not found');
+
+    res.json({
+      success: true,
+      data: {
+        appointment,
+        consultation: appointment.consultation ?? null,
+        prescription: appointment.consultation?.prescription ?? null,
+      },
+    });
+  })
+);
 
 const unifiedPrescriptionBodySchema = z.object({
   chiefComplaints: z.string().min(2).max(2000),
@@ -128,5 +225,32 @@ prescriptionsActionRouter.post(
     });
 
     res.json({ success: true, data: updated });
+  })
+);
+
+/**
+ * GET /api/prescriptions/:id/pdf
+ * Stream or return signed cloud URL for the generated prescription PDF.
+ */
+prescriptionsActionRouter.get(
+  '/:id/pdf',
+  requireRoles(Role.SUPER_ADMIN, Role.CLINIC_ADMIN, Role.DOCTOR, Role.RECEPTIONIST, Role.NURSE),
+  asyncHandler(async (req, res) => {
+    const clinicId = resolveClinicId(req);
+    const prescriptionId = String(req.params.id);
+
+    const existing = await prisma.prescription.findFirst({
+      where: { id: prescriptionId, clinicId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundError('Prescription not found');
+
+    const built = await buildPrescriptionPdfBuffer(existing.id);
+
+    await deliverGeneratedPdf(req, res, {
+      storageKey: built.storageKey,
+      filename: built.filename,
+      pdfBuffer: built.pdfBuffer,
+    });
   })
 );

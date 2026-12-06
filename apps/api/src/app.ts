@@ -17,6 +17,7 @@ import { authRouter } from './modules/auth/auth.routes';
 import { billingRouter } from './modules/billing/billing.routes';
 import {
   consultationRouter,
+  medicinesSearchRouter,
   prescriptionsActionRouter,
 } from './modules/consultation/consultation.routes';
 import { emrRouter } from './modules/emr/emr.routes';
@@ -83,6 +84,7 @@ export function createApp() {
   api.use('/patients', patientsRouter);
   api.use('/appointments', appointmentsRouter);
   api.use('/emr', emrRouter);
+  api.use('/medicines', medicinesSearchRouter);
   api.use('/consultations', consultationRouter);
   api.use('/prescriptions', prescriptionsActionRouter);
   api.use('/billing', billingRouter);
@@ -93,6 +95,7 @@ export function createApp() {
   app.use(env.API_PREFIX, api);
 
   // Unified consultation/prescription, patient portal, and webhook routes mounted at /api/*
+  app.use('/api/medicines', medicinesSearchRouter);
   app.use('/api/consultations', consultationRouter);
   app.use('/api/prescriptions', prescriptionsActionRouter);
   app.use('/api/public', publicPortalRouter);
