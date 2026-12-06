@@ -9,6 +9,7 @@ import {
   Patient,
   ServiceCatalogItem,
 } from '../../../core/models/clinic.models';
+import { PdfDownloadService } from '../../../core/services/pdf-download.service';
 
 interface DraftInvoiceItem {
   serviceId?: string | null;
@@ -155,6 +156,9 @@ interface DraftPayment {
       <!-- Recent Invoices -->
       <div class="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
         <div class="px-4 py-3 border-b border-slate-200 font-semibold text-sm text-slate-800">Recent Invoices</div>
+        <div *ngIf="pdfErrorMessage" class="mx-4 mt-3 rounded-lg bg-red-50 border border-red-200 p-2.5 text-xs text-red-700">
+          {{ pdfErrorMessage }}
+        </div>
         <div class="divide-y divide-slate-100">
           <div *ngFor="let inv of invoices" class="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm">
             <div>
@@ -169,10 +173,11 @@ interface DraftPayment {
             <div class="flex gap-2">
               <button
                 type="button"
-                (click)="openInvoicePdf(inv.id)"
-                class="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+                (click)="openInvoicePdf(inv)"
+                [disabled]="downloadingInvoiceId === inv.id"
+                class="rounded-lg border border-teal-700 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-50"
               >
-                GST Receipt PDF
+                {{ downloadingInvoiceId === inv.id ? 'Preparing PDF...' : 'GST Receipt PDF' }}
               </button>
             </div>
           </div>
@@ -195,6 +200,8 @@ export class BillingDashboardComponent implements OnInit {
   discountPercent = 0;
   initialPayments: DraftPayment[] = [];
   errorMessage = '';
+  pdfErrorMessage = '';
+  downloadingInvoiceId: string | null = null;
 
   reportDate = new Date().toISOString().slice(0, 10);
   filterDoctorId = '';
@@ -209,7 +216,8 @@ export class BillingDashboardComponent implements OnInit {
 
   constructor(
     private readonly http: HttpClient,
-    private readonly route: ActivatedRoute
+    private readonly route: ActivatedRoute,
+    private readonly pdfDownload: PdfDownloadService
   ) {}
 
   get estimatedGrandTotal(): number {
@@ -326,7 +334,19 @@ export class BillingDashboardComponent implements OnInit {
       .subscribe((res) => (this.reconciliation = res.data));
   }
 
-  openInvoicePdf(id: string): void {
-    window.open(`${environment.apiUrl}/billing/invoices/${id}/pdf`, '_blank');
+  async openInvoicePdf(inv: Invoice): Promise<void> {
+    this.pdfErrorMessage = '';
+    this.downloadingInvoiceId = inv.id;
+    try {
+      await this.pdfDownload.openOrDownloadPdf(
+        `${environment.apiUrl}/billing/invoices/${inv.id}/pdf`,
+        { filename: `${inv.invoiceNumber || 'Invoice'}.pdf` }
+      );
+    } catch (err) {
+      this.pdfErrorMessage =
+        err instanceof Error && err.message ? err.message : 'Unable to generate or download PDF';
+    } finally {
+      this.downloadingInvoiceId = null;
+    }
   }
 }

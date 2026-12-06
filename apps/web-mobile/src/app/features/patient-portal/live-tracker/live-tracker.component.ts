@@ -2,6 +2,7 @@ import { Component, OnDestroy, OnInit } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { TrackingSnapshot } from '../../../core/models/clinic.models';
+import { PdfDownloadService } from '../../../core/services/pdf-download.service';
 import { PatientPortalService } from '../services/patient-portal.service';
 
 @Component({
@@ -85,13 +86,14 @@ import { PatientPortalService } from '../services/patient-portal.service';
 
           <!-- Completed Downloads -->
           <div *ngIf="snapshot.status === 'COMPLETED' && snapshot.downloads?.prescriptionId" class="pt-2 space-y-2">
-            <a
-              [href]="getPublicRxUrl(snapshot.publicTrackingToken)"
-              target="_blank"
-              class="block w-full text-center rounded-xl bg-teal-700 py-3 text-sm font-bold text-white hover:bg-teal-800"
+            <button
+              type="button"
+              (click)="downloadPublicRx(snapshot.publicTrackingToken)"
+              [disabled]="downloadingRx"
+              class="block w-full text-center rounded-xl bg-teal-700 py-3 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
             >
-              Download Signed Prescription (PDF)
-            </a>
+              {{ downloadingRx ? 'Generating Prescription PDF...' : 'Download Signed Prescription (PDF)' }}
+            </button>
           </div>
         </div>
       </div>
@@ -104,6 +106,7 @@ export class LiveTrackerComponent implements OnInit, OnDestroy {
   tokenInputModeResolved = false;
   errorMessage = '';
   arriving = false;
+  downloadingRx = false;
 
   readonly steps = [
     { key: 'SCHEDULED', label: 'Booked' },
@@ -118,7 +121,8 @@ export class LiveTrackerComponent implements OnInit, OnDestroy {
   constructor(
     private readonly route: ActivatedRoute,
     private readonly router: Router,
-    private readonly portalService: PatientPortalService
+    private readonly portalService: PatientPortalService,
+    private readonly pdfDownload: PdfDownloadService
   ) {}
 
   get currentStepIndex(): number {
@@ -186,8 +190,20 @@ export class LiveTrackerComponent implements OnInit, OnDestroy {
     });
   }
 
-  getPublicRxUrl(token: string): string {
-    return `${this.portalService.baseApiUrl}/public/track/${token}/prescription-pdf`;
+  async downloadPublicRx(token: string): Promise<void> {
+    this.errorMessage = '';
+    this.downloadingRx = true;
+    try {
+      await this.pdfDownload.openOrDownloadPdf(
+        `${this.portalService.baseApiUrl}/public/track/${token}/prescription-pdf`,
+        { filename: `Prescription_${this.snapshot?.downloads?.prescriptionNumber || 'Rx'}.pdf` }
+      );
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error && err.message ? err.message : 'Unable to generate or download PDF';
+    } finally {
+      this.downloadingRx = false;
+    }
   }
 
   ngOnDestroy(): void {

@@ -10,6 +10,10 @@ import { PatientPortalService } from '../services/patient-portal.service';
     <div class="space-y-4">
       <h1 class="text-lg font-bold text-slate-900">My Health Vault</h1>
 
+      <div *ngIf="downloadError" class="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
+        {{ downloadError }}
+      </div>
+
       <!-- Family Switcher -->
       <div class="flex gap-2 overflow-x-auto pb-1">
         <button
@@ -122,6 +126,7 @@ export class HealthVaultComponent implements OnInit {
     'INVOICES',
   ];
   activeTab: 'ALL' | 'PRESCRIPTIONS' | 'REPORTS' | 'INVOICES' = 'ALL';
+  downloadError = '';
 
   constructor(
     private readonly portalService: PatientPortalService,
@@ -142,15 +147,42 @@ export class HealthVaultComponent implements OnInit {
     this.portalService.getPatientRecords(patientId).subscribe((rec) => (this.record = rec));
   }
 
-  downloadRx(rxId: string, rxNumber: string): void {
-    this.portalService.downloadAuthorizedFile(`/patient/prescriptions/${rxId}/pdf`, `${rxNumber}.pdf`);
+  async downloadRx(rxId: string, rxNumber: string): Promise<void> {
+    this.downloadError = '';
+    try {
+      await this.portalService.downloadAuthorizedFile(
+        `/patient/prescriptions/${rxId}/pdf`,
+        `${rxNumber}.pdf`
+      );
+    } catch (err) {
+      this.downloadError =
+        err instanceof Error && err.message ? err.message : 'Unable to generate or download PDF';
+    }
   }
 
-  downloadInvoice(invoiceId: string, invNumber: string): void {
-    this.portalService.downloadAuthorizedFile(`/patient/invoices/${invoiceId}/pdf`, `${invNumber}.pdf`);
+  async downloadInvoice(invoiceId: string, invNumber: string): Promise<void> {
+    this.downloadError = '';
+    try {
+      await this.portalService.downloadAuthorizedFile(
+        `/patient/invoices/${invoiceId}/pdf`,
+        `${invNumber}.pdf`
+      );
+    } catch (err) {
+      this.downloadError =
+        err instanceof Error && err.message ? err.message : 'Unable to generate or download PDF';
+    }
   }
 
-  downloadDoc(docId: string, filename: string): void {
-    this.portalService.downloadAuthorizedFile(`/patient/documents/${docId}/download`, filename);
+  async downloadDoc(docId: string, filename: string): Promise<void> {
+    this.downloadError = '';
+    try {
+      await this.portalService.downloadAuthorizedFile(
+        `/patient/documents/${docId}/download`,
+        filename
+      );
+    } catch (err) {
+      this.downloadError =
+        err instanceof Error && err.message ? err.message : 'Unable to download document';
+    }
   }
 }

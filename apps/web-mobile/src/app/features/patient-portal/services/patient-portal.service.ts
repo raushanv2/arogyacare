@@ -21,6 +21,7 @@ import {
   PublicClinicInfo,
   TrackingSnapshot,
 } from '../../../core/models/clinic.models';
+import { PdfDownloadService } from '../../../core/services/pdf-download.service';
 
 @Injectable({ providedIn: 'root' })
 export class PatientPortalService {
@@ -31,7 +32,8 @@ export class PatientPortalService {
   constructor(
     private readonly http: HttpClient,
     private readonly router: Router,
-    private readonly zone: NgZone
+    private readonly zone: NgZone,
+    private readonly pdfDownload: PdfDownloadService
   ) {}
 
   get isLoggedIn(): boolean {
@@ -214,43 +216,8 @@ export class PatientPortalService {
    * Downloads or opens an authenticated PDF/document in browser or Cordova WebView.
    * Supports both cloud signed URLs (?mode=url -> JSON) and local binary PDF streams.
    */
-  downloadAuthorizedFile(relativeApiPath: string, filename: string): void {
-    const separator = relativeApiPath.includes('?') ? '&' : '?';
-    const url = `${this.portalBase}${relativeApiPath}${separator}mode=url`;
-    this.http.get(url, { observe: 'response', responseType: 'blob' }).subscribe(async (res) => {
-      const blob = res.body;
-      if (!blob) return;
-
-      const contentType = res.headers.get('content-type') || blob.type || '';
-      if (contentType.includes('application/json')) {
-        const text = await blob.text();
-        const parsed = JSON.parse(text) as { data?: { url?: string } };
-        if (parsed.data?.url) {
-          window.open(parsed.data.url, '_blank');
-          return;
-        }
-      }
-
-      const objectUrl = URL.createObjectURL(blob);
-      const nav = navigator as Navigator & {
-        share?: (data: { title?: string; files?: File[] }) => Promise<void>;
-        canShare?: (data: { files?: File[] }) => boolean;
-      };
-
-      const file = new File([blob], filename, { type: blob.type || 'application/pdf' });
-      if (window.cordova && nav.share && nav.canShare?.({ files: [file] })) {
-        void nav.share({ title: filename, files: [file] });
-        return;
-      }
-
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.target = '_blank';
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
-    });
+  downloadAuthorizedFile(relativeApiPath: string, filename: string): Promise<void> {
+    const url = `${this.portalBase}${relativeApiPath}`;
+    return this.pdfDownload.openOrDownloadPdf(url, { filename });
   }
 }

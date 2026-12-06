@@ -16,6 +16,7 @@ import {
   MedicineCatalogItem,
   PrescriptionItem,
 } from '../../../core/models/clinic.models';
+import { PdfDownloadService } from '../../../core/services/pdf-download.service';
 import { SocketService } from '../../../core/services/socket.service';
 
 interface PrescriptionPreset {
@@ -853,7 +854,8 @@ export class ConsultationWorkspaceComponent implements OnInit, OnDestroy {
   constructor(
     private readonly route: ActivatedRoute,
     private readonly http: HttpClient,
-    private readonly socketService: SocketService
+    private readonly socketService: SocketService,
+    private readonly pdfDownload: PdfDownloadService
   ) {}
 
   get allPresets(): PrescriptionPreset[] {
@@ -1248,7 +1250,11 @@ export class ConsultationWorkspaceComponent implements OnInit, OnDestroy {
         },
         error: (err) => {
           this.saving = false;
-          this.saveError = err?.error?.error?.message || 'Unable to save consultation';
+          this.saveError =
+            err?.error?.message ||
+            err?.error?.error?.message ||
+            err?.message ||
+            'Unable to save consultation';
         },
       });
   }
@@ -1281,64 +1287,26 @@ export class ConsultationWorkspaceComponent implements OnInit, OnDestroy {
       });
   }
 
-  openOrDownloadPdf(printAfterOpen: boolean): void {
+  async openOrDownloadPdf(printAfterOpen: boolean): Promise<void> {
     if (!this.savedPrescriptionId) return;
     this.loadingPdf = true;
+    this.saveError = '';
     const rxId = this.savedPrescriptionId;
 
-    this.http
-      .get(`${environment.apiUrl}/prescriptions/${rxId}/pdf`, {
-        params: { mode: 'url' },
-        observe: 'response',
-        responseType: 'blob',
-      })
-      .subscribe({
-        next: async (resp) => {
-          this.loadingPdf = false;
-          const body = resp.body;
-          if (!body) return;
-
-          const contentType = resp.headers.get('content-type') || body.type || '';
-          if (contentType.includes('application/json')) {
-            try {
-              const parsed = JSON.parse(await body.text()) as { data?: { url?: string } };
-              const signedUrl = parsed?.data?.url;
-              if (signedUrl) {
-                const win = window.open(signedUrl, '_blank');
-                if (printAfterOpen && win) {
-                  setTimeout(() => win.print(), 900);
-                }
-              }
-              return;
-            } catch {
-              // Fall through to binary blob handling
-            }
-          }
-
-          const pdfBlob = new Blob([body], { type: 'application/pdf' });
-          const blobUrl = URL.createObjectURL(pdfBlob);
-
-          if (printAfterOpen) {
-            const win = window.open(blobUrl, '_blank');
-            if (win) {
-              setTimeout(() => win.print(), 700);
-            }
-          } else {
-            const opened = window.open(blobUrl, '_blank');
-            if (!opened) {
-              const a = document.createElement('a');
-              a.href = blobUrl;
-              a.download = `${this.savedPrescriptionNumber || 'Prescription'}.pdf`;
-              a.click();
-            }
-          }
-          setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-        },
-        error: () => {
-          this.loadingPdf = false;
-          this.saveError = 'Unable to open prescription PDF.';
-        },
-      });
+    try {
+      await this.pdfDownload.openOrDownloadPdf(
+        `${environment.apiUrl}/prescriptions/${rxId}/pdf`,
+        {
+          filename: `${this.savedPrescriptionNumber || 'Prescription'}.pdf`,
+          print: printAfterOpen,
+        }
+      );
+    } catch (err) {
+      this.saveError =
+        err instanceof Error && err.message ? err.message : 'Unable to generate or download PDF';
+    } finally {
+      this.loadingPdf = false;
+    }
   }
 
   formatBloodGroup(bg?: string | null): string {
