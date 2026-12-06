@@ -1,7 +1,13 @@
 import { HttpClient } from '@angular/common/http';
-import { Component, OnInit } from '@angular/core';
+import { Component, OnDestroy, OnInit } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
-import { ApiResponse, DosageForm, FoodInstruction } from '@clinic/shared-types';
+import {
+  ApiResponse,
+  DosageForm,
+  FoodInstruction,
+  WhatsappDeliveryStatus,
+} from '@clinic/shared-types';
+import { Subscription } from 'rxjs';
 import { environment } from '../../../../environments/environment';
 import {
   AllergyConflict,
@@ -10,6 +16,7 @@ import {
   MedicineCatalogItem,
   PrescriptionItem,
 } from '../../../core/models/clinic.models';
+import { SocketService } from '../../../core/services/socket.service';
 
 @Component({
   selector: 'app-consultation-workspace',
@@ -20,13 +27,25 @@ import {
       <div class="rounded-xl bg-white border border-slate-200 p-4 shadow-sm space-y-2">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <span class="text-xs font-mono font-bold text-teal-700">{{ appointment.patient.patientCode }}</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-mono font-bold text-teal-700">{{ appointment.patient.patientCode }}</span>
+              <span class="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                WhatsApp: {{ appointment.patient.phone || 'No Phone' }}
+              </span>
+            </div>
             <h1 class="text-lg font-bold text-slate-900">{{ appointment.patient.fullName }}</h1>
             <div class="text-xs text-slate-600">
               {{ appointment.patient.gender }} | Blood Group: {{ appointment.patient.bloodGroup }} | Doctor: {{ appointment.doctor.user.fullName }}
             </div>
           </div>
-          <app-status-badge [status]="appointment.status"></app-status-badge>
+          <div class="flex flex-wrap items-center gap-2">
+            <app-whatsapp-status-badge
+              *ngIf="savedPrescriptionId"
+              [status]="deliveryStatus"
+              [errorMessage]="deliveryError"
+            ></app-whatsapp-status-badge>
+            <app-status-badge [status]="appointment.status"></app-status-badge>
+          </div>
         </div>
         <app-allergy-banner [allergies]="appointment.patient.allergies"></app-allergy-banner>
       </div>
@@ -146,21 +165,67 @@ import {
 
         <div *ngIf="saveError" class="rounded bg-red-50 border border-red-200 p-2 text-xs text-red-700">{{ saveError }}</div>
 
-        <div class="flex flex-wrap justify-between gap-2 pt-2">
+        <div *ngIf="deliveryStatus === 'FAILED' && deliveryError" class="rounded bg-amber-50 border border-amber-300 p-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+          <span><strong>WhatsApp Error:</strong> {{ deliveryError }}</span>
           <button
             *ngIf="savedPrescriptionId"
             type="button"
-            (click)="downloadPrescriptionPdf()"
-            class="rounded-lg border border-teal-700 px-4 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+            (click)="resendWhatsapp()"
+            [disabled]="sendingWhatsapp"
+            class="rounded bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
           >
-            Download Branded Rx PDF (with QR)
+            {{ sendingWhatsapp ? 'Resending...' : 'Resend PDF' }}
           </button>
-          <div class="flex gap-2 ml-auto">
-            <button type="button" (click)="saveConsultation(false)" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700">
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              *ngIf="savedPrescriptionId"
+              type="button"
+              (click)="downloadPrescriptionPdf()"
+              class="rounded-lg border border-teal-700 px-4 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+            >
+              Download Rx PDF (QR)
+            </button>
+            <button
+              *ngIf="savedPrescriptionId && (deliveryStatus === 'NOT_SENT' || deliveryStatus === 'FAILED')"
+              type="button"
+              (click)="resendWhatsapp()"
+              [disabled]="sendingWhatsapp"
+              class="rounded-lg border border-emerald-600 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+            >
+              {{ sendingWhatsapp ? 'Sending...' : 'Resend PDF' }}
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2 ml-auto">
+            <button
+              type="button"
+              (click)="saveConsultation(false, false)"
+              [disabled]="saving"
+              class="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"
+            >
               Save Draft
             </button>
-            <button type="button" (click)="saveConsultation(true)" class="rounded-lg bg-teal-700 px-5 py-2 text-xs font-semibold text-white hover:bg-teal-800">
-              Finalize &amp; Issue e-Rx
+            <button
+              type="button"
+              (click)="saveConsultation(true, false)"
+              [disabled]="saving"
+              class="rounded-lg border border-teal-700 bg-white px-4 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-50"
+            >
+              Save Only
+            </button>
+            <button
+              type="button"
+              (click)="saveConsultation(true, true)"
+              [disabled]="saving"
+              class="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 flex items-center gap-2"
+            >
+              <span>{{ saving ? 'Saving & Sending...' : 'Save & Send on WhatsApp' }}</span>
+              <span class="rounded bg-emerald-800/70 px-1.5 py-0.5 text-[10px]">
+                {{ appointment.patient.phone }}
+              </span>
             </button>
           </div>
         </div>
@@ -168,7 +233,7 @@ import {
     </div>
   `,
 })
-export class ConsultationWorkspaceComponent implements OnInit {
+export class ConsultationWorkspaceComponent implements OnInit, OnDestroy {
   appointment: Appointment | null = null;
   vitals: {
     systolicBp?: number;
@@ -192,14 +257,22 @@ export class ConsultationWorkspaceComponent implements OnInit {
   allergyConflicts: AllergyConflict[] = [];
   allergyOverrideAck = false;
   allergyOverrideReason = '';
+
   savedPrescriptionId: string | null = null;
+  deliveryStatus: WhatsappDeliveryStatus = WhatsappDeliveryStatus.NOT_SENT;
+  deliveryError: string | null = null;
+
+  saving = false;
+  sendingWhatsapp = false;
   saveError = '';
 
   foodInstructions = Object.values(FoodInstruction);
+  private subs = new Subscription();
 
   constructor(
     private readonly route: ActivatedRoute,
-    private readonly http: HttpClient
+    private readonly http: HttpClient,
+    private readonly socketService: SocketService
   ) {}
 
   get computedBmi(): string | null {
@@ -211,6 +284,15 @@ export class ConsultationWorkspaceComponent implements OnInit {
   ngOnInit(): void {
     const apptId = this.route.snapshot.paramMap.get('appointmentId');
     if (apptId) this.loadAppointmentContext(apptId);
+
+    this.subs.add(
+      this.socketService.prescriptionDeliveryUpdates$.subscribe((evt) => {
+        if (this.savedPrescriptionId && evt.prescriptionId === this.savedPrescriptionId) {
+          this.deliveryStatus = evt.deliveryStatus;
+          this.deliveryError = evt.deliveryError ?? null;
+        }
+      })
+    );
   }
 
   loadAppointmentContext(apptId: string): void {
@@ -253,6 +335,8 @@ export class ConsultationWorkspaceComponent implements OnInit {
         if (c.prescription) {
           this.savedPrescriptionId = c.prescription.id;
           this.rxItems = c.prescription.items;
+          this.deliveryStatus = c.prescription.deliveryStatus || WhatsappDeliveryStatus.NOT_SENT;
+          this.deliveryError = c.prescription.deliveryError ?? null;
         }
       });
   }
@@ -330,37 +414,73 @@ export class ConsultationWorkspaceComponent implements OnInit {
       .subscribe((res) => (this.allergyConflicts = res.data.conflicts));
   }
 
-  saveConsultation(finalize: boolean): void {
+  saveConsultation(finalize: boolean, sendToWhatsapp: boolean): void {
     if (!this.appointment) return;
     this.saveError = '';
+    this.saving = true;
 
     this.http
-      .post<ApiResponse<{ prescription: { id: string } | null }>>(
-        `${environment.apiUrl}/emr/consultations`,
-        {
-          appointmentId: this.appointment.id,
-          chiefComplaints: this.chiefComplaints,
-          examinationNotes: this.examinationNotes || null,
-          diagnosisTags: this.diagnosisTagsInput
-            .split(',')
-            .map((t) => t.trim())
-            .filter(Boolean),
-          followUpDate: this.followUpDate || null,
-          advice: this.advice || null,
-          finalize,
+      .post<
+        ApiResponse<{
           prescription: {
-            items: this.rxItems,
-            allergyOverrideAck: this.allergyOverrideAck,
-            allergyOverrideReason: this.allergyOverrideReason || null,
-          },
-        }
-      )
+            id: string;
+            deliveryStatus?: WhatsappDeliveryStatus;
+            deliveryError?: string | null;
+          } | null;
+        }>
+      >(`${environment.apiUrl}/consultations/${this.appointment.id}/prescription`, {
+        chiefComplaints: this.chiefComplaints,
+        examinationNotes: this.examinationNotes || null,
+        diagnosisTags: this.diagnosisTagsInput
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        followUpDate: this.followUpDate || null,
+        advice: this.advice || null,
+        finalize,
+        sendToWhatsapp,
+        items: this.rxItems,
+        allergyOverrideAck: this.allergyOverrideAck,
+        allergyOverrideReason: this.allergyOverrideReason || null,
+      })
       .subscribe({
         next: (res) => {
-          this.savedPrescriptionId = res.data.prescription?.id || null;
+          this.saving = false;
+          const rx = res.data.prescription;
+          this.savedPrescriptionId = rx?.id || null;
+          if (rx?.deliveryStatus) {
+            this.deliveryStatus = rx.deliveryStatus;
+            this.deliveryError = rx.deliveryError ?? null;
+          }
+          if (finalize && this.appointment) {
+            this.appointment = { ...this.appointment, status: 'COMPLETED' as any };
+          }
         },
         error: (err) => {
+          this.saving = false;
           this.saveError = err?.error?.error?.message || 'Unable to save consultation';
+        },
+      });
+  }
+
+  resendWhatsapp(): void {
+    if (!this.savedPrescriptionId) return;
+    this.sendingWhatsapp = true;
+    this.http
+      .post<
+        ApiResponse<{
+          deliveryStatus: WhatsappDeliveryStatus;
+          deliveryError?: string | null;
+        }>
+      >(`${environment.apiUrl}/prescriptions/${this.savedPrescriptionId}/send-whatsapp`, {})
+      .subscribe({
+        next: (res) => {
+          this.sendingWhatsapp = false;
+          this.deliveryStatus = res.data.deliveryStatus;
+          this.deliveryError = res.data.deliveryError ?? null;
+        },
+        error: () => {
+          this.sendingWhatsapp = false;
         },
       });
   }
@@ -371,5 +491,9 @@ export class ConsultationWorkspaceComponent implements OnInit {
       `${environment.apiUrl}/emr/prescriptions/${this.savedPrescriptionId}/pdf`,
       '_blank'
     );
+  }
+
+  ngOnDestroy(): void {
+    this.subs.unsubscribe();
   }
 }

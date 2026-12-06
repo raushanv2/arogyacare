@@ -10,6 +10,7 @@ import {
   PaymentMode,
   RelationToPrimary,
   UserRole,
+  WhatsappDeliveryStatus,
 } from '@clinic/shared-types';
 
 export interface AuthUser {
@@ -119,7 +120,19 @@ export interface Appointment {
   patient: Pick<Patient, 'id' | 'patientCode' | 'fullName' | 'phone' | 'gender' | 'dateOfBirth' | 'bloodGroup' | 'allergies'>;
   doctor: { id: string; consultationFee: number | string; user: { fullName: string } };
   vitalRecord?: VitalRecord | null;
-  consultation?: { id: string; isFinalized: boolean } | null;
+  consultation?: {
+    id: string;
+    isFinalized: boolean;
+    prescription?: {
+      id: string;
+      prescriptionNumber: string;
+      deliveryStatus: WhatsappDeliveryStatus;
+      deliveryError?: string | null;
+      sentAt?: string | null;
+      deliveredAt?: string | null;
+      readAt?: string | null;
+    } | null;
+  } | null;
 }
 
 export interface MedicineCatalogItem {
@@ -173,6 +186,12 @@ export interface Consultation {
     prescriptionNumber: string;
     verificationCode: string;
     notes?: string | null;
+    deliveryStatus?: WhatsappDeliveryStatus;
+    deliveryError?: string | null;
+    whatsappMessageId?: string | null;
+    sentAt?: string | null;
+    deliveredAt?: string | null;
+    readAt?: string | null;
     items: PrescriptionItem[];
   } | null;
 }

@@ -168,6 +168,15 @@ enum NotificationStatus {
   FAILED
 }
 
+enum WhatsappDeliveryStatus {
+  NOT_SENT
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
 // ============================================================================
 // TENANT / CLINIC & AUTHENTICATION / RBAC
 // ============================================================================
@@ -399,6 +408,8 @@ model Patient {
   phone                    String            @db.VarChar(32) // Non-unique: shared across family members
   relationToPrimary        RelationToPrimary @default(SELF) @map("relation_to_primary")
   portalEnabled            Boolean           @default(true) @map("portal_enabled")
+  whatsappOptIn            Boolean           @default(true) @map("whatsapp_opt_in")
+  lastWhatsappInboundAt    DateTime?         @map("last_whatsapp_inbound_at")
   email                    String?           @db.VarChar(180)
   address                  String?           @db.Text
   bloodGroup               BloodGroup        @default(UNKNOWN) @map("blood_group")
@@ -628,20 +639,31 @@ model MedicineCatalog {
 }
 
 model Prescription {
-  id                    String    @id @default(uuid()) @db.Uuid
-  clinicId              String    @map("clinic_id") @db.Uuid
-  consultationId        String    @unique @map("consultation_id") @db.Uuid
-  patientId             String    @map("patient_id") @db.Uuid
-  doctorId              String    @map("doctor_id") @db.Uuid
-  prescriptionNumber    String    @unique @map("prescription_number") @db.VarChar(32)
-  verificationCode      String    @unique @map("verification_code") @db.VarChar(64) // Embedded in QR code
-  allergyOverrideAck    Boolean   @default(false) @map("allergy_override_ack")
-  allergyOverrideReason String?   @map("allergy_override_reason") @db.VarChar(500)
-  notes                 String?   @db.Text
-  issuedAt              DateTime  @default(now()) @map("issued_at")
-  createdAt             DateTime  @default(now()) @map("created_at")
-  updatedAt             DateTime  @updatedAt @map("updated_at")
-  deletedAt             DateTime? @map("deleted_at")
+  id                      String                 @id @default(uuid()) @db.Uuid
+  clinicId                String                 @map("clinic_id") @db.Uuid
+  consultationId          String                 @unique @map("consultation_id") @db.Uuid
+  patientId               String                 @map("patient_id") @db.Uuid
+  doctorId                String                 @map("doctor_id") @db.Uuid
+  prescriptionNumber      String                 @unique @map("prescription_number") @db.VarChar(32)
+  verificationCode        String                 @unique @map("verification_code") @db.VarChar(64) // Embedded in QR code
+  allergyOverrideAck      Boolean                @default(false) @map("allergy_override_ack")
+  allergyOverrideReason   String?                @map("allergy_override_reason") @db.VarChar(500)
+  notes                   String?                @db.Text
+  pdfStorageKey           String?                @map("pdf_storage_key") @db.VarChar(500)
+  pdfUrl                  String?                @map("pdf_url") @db.VarChar(1000)
+  whatsappMediaId         String?                @map("whatsapp_media_id") @db.VarChar(128)
+  whatsappMediaUploadedAt DateTime?              @map("whatsapp_media_uploaded_at")
+  whatsappMessageId       String?                @map("whatsapp_message_id") @db.VarChar(180)
+  deliveryStatus          WhatsappDeliveryStatus @default(NOT_SENT) @map("delivery_status")
+  deliveryError           String?                @map("delivery_error") @db.VarChar(500)
+  sentAt                  DateTime?              @map("sent_at")
+  deliveredAt             DateTime?              @map("delivered_at")
+  readAt                  DateTime?              @map("read_at")
+  sentByUserId            String?                @map("sent_by_user_id") @db.Uuid
+  issuedAt                DateTime               @default(now()) @map("issued_at")
+  createdAt               DateTime               @default(now()) @map("created_at")
+  updatedAt               DateTime               @updatedAt @map("updated_at")
+  deletedAt               DateTime?              @map("deleted_at")
 
   clinic       Clinic             @relation(fields: [clinicId], references: [id], onDelete: Restrict)
   consultation Consultation       @relation(fields: [consultationId], references: [id], onDelete: Restrict)
@@ -650,6 +672,7 @@ model Prescription {
   items        PrescriptionItem[]
 
   @@index([clinicId, patientId, issuedAt(sort: Desc)])
+  @@index([whatsappMessageId])
   @@map("prescriptions")
 }
 
@@ -826,17 +849,20 @@ model OtpVerification {
 }
 
 model NotificationLog {
-  id            String              @id @default(uuid()) @db.Uuid
-  clinicId      String?             @map("clinic_id") @db.Uuid
-  patientId     String              @map("patient_id") @db.Uuid
-  appointmentId String?             @map("appointment_id") @db.Uuid
-  channel       NotificationChannel
-  templateType  String              @map("template_type") @db.VarChar(80)
-  status        NotificationStatus  @default(PENDING)
-  payload       Json                @default("{}")
-  errorMessage  String?             @map("error_message") @db.VarChar(500)
-  sentAt        DateTime?           @map("sent_at")
-  createdAt     DateTime            @default(now()) @map("created_at")
+  id                String              @id @default(uuid()) @db.Uuid
+  clinicId          String?             @map("clinic_id") @db.Uuid
+  patientId         String              @map("patient_id") @db.Uuid
+  appointmentId     String?             @map("appointment_id") @db.Uuid
+  channel           NotificationChannel
+  templateType      String              @map("template_type") @db.VarChar(80)
+  status            NotificationStatus  @default(PENDING)
+  externalMessageId String?             @map("external_message_id") @db.VarChar(180)
+  payload           Json                @default("{}")
+  errorMessage      String?             @map("error_message") @db.VarChar(500)
+  sentAt            DateTime?           @map("sent_at")
+  deliveredAt       DateTime?           @map("delivered_at")
+  readAt            DateTime?           @map("read_at")
+  createdAt         DateTime            @default(now()) @map("created_at")
 
   clinic      Clinic?      @relation(fields: [clinicId], references: [id], onDelete: SetNull)
   patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
@@ -844,5 +870,6 @@ model NotificationLog {
 
   @@index([patientId, createdAt(sort: Desc)])
   @@index([appointmentId, channel])
+  @@index([externalMessageId])
   @@map("notification_logs")
 }

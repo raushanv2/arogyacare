@@ -145,7 +145,24 @@ appointmentsRouter.get(
           },
         },
         vitalRecord: true,
-        consultation: { select: { id: true, isFinalized: true } },
+        consultation: {
+          select: {
+            id: true,
+            isFinalized: true,
+            prescription: {
+              select: {
+                id: true,
+                prescriptionNumber: true,
+                deliveryStatus: true,
+                deliveryError: true,
+                whatsappMessageId: true,
+                sentAt: true,
+                deliveredAt: true,
+                readAt: true,
+              },
+            },
+          },
+        },
       },
       orderBy: [{ tokenNumber: 'asc' }, { scheduledAt: 'asc' }],
     });

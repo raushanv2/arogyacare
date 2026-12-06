@@ -5,9 +5,15 @@ import { RouterModule } from '@angular/router';
 import { AllergyBannerComponent } from './components/allergy-banner.component';
 import { AppShellComponent } from './components/app-shell.component';
 import { StatusBadgeComponent } from './components/status-badge.component';
+import { WhatsappStatusBadgeComponent } from './components/whatsapp-status-badge.component';
 
 @NgModule({
-  declarations: [AllergyBannerComponent, StatusBadgeComponent, AppShellComponent],
+  declarations: [
+    AllergyBannerComponent,
+    StatusBadgeComponent,
+    WhatsappStatusBadgeComponent,
+    AppShellComponent,
+  ],
   imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule],
   exports: [
     CommonModule,
@@ -16,6 +22,7 @@ import { StatusBadgeComponent } from './components/status-badge.component';
     RouterModule,
     AllergyBannerComponent,
     StatusBadgeComponent,
+    WhatsappStatusBadgeComponent,
     AppShellComponent,
   ],
 })

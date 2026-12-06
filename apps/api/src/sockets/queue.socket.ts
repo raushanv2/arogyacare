@@ -3,6 +3,7 @@ import { AppointmentStatus } from '@prisma/client';
 import {
   AppointmentStatus as SharedAppointmentStatus,
   PatientQueueUpdateEvent,
+  PrescriptionDeliveryUpdateEvent,
   QueueUpdateEvent,
 } from '@clinic/shared-types';
 import jwt from 'jsonwebtoken';
@@ -123,6 +124,12 @@ export function emitQueueUpdate(event: QueueUpdateEvent): void {
   if (event.doctorId) {
     io.to(`doctor:${event.doctorId}`).emit('queue:updated', event);
   }
+}
+
+export function emitPrescriptionDeliveryUpdate(event: PrescriptionDeliveryUpdateEvent): void {
+  if (!io) return;
+  io.to(`clinic:${event.clinicId}`).emit('prescription:delivery-updated', event);
+  io.to(`appointment:${event.appointmentId}`).emit('prescription:delivery-updated', event);
 }
 
 /**

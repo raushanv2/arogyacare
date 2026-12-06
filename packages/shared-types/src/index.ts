@@ -21,6 +21,15 @@ export enum NotificationChannel {
   PUSH = 'PUSH',
 }
 
+export enum WhatsappDeliveryStatus {
+  NOT_SENT = 'NOT_SENT',
+  QUEUED = 'QUEUED',
+  SENT = 'SENT',
+  DELIVERED = 'DELIVERED',
+  READ = 'READ',
+  FAILED = 'FAILED',
+}
+
 export enum Gender {
   MALE = 'MALE',
   FEMALE = 'FEMALE',
@@ -137,5 +146,19 @@ export interface PatientQueueUpdateEvent {
   currentToken: string | null;
   patientsAhead: number;
   estimatedWaitMinutes: number;
+  updatedAt: string;
+}
+
+export interface PrescriptionDeliveryUpdateEvent {
+  clinicId: string;
+  prescriptionId: string;
+  appointmentId: string;
+  patientId: string;
+  deliveryStatus: WhatsappDeliveryStatus;
+  deliveryError?: string | null;
+  whatsappMessageId?: string | null;
+  sentAt?: string | null;
+  deliveredAt?: string | null;
+  readAt?: string | null;
   updatedAt: string;
 }

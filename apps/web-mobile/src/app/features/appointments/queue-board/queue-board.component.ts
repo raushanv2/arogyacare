@@ -136,6 +136,11 @@ interface SlotOption {
               <span class="font-bold text-slate-900">{{ appt.patient.fullName }}</span>
               <span class="text-xs font-mono text-slate-500">{{ appt.patient.patientCode }}</span>
               <app-status-badge [status]="appt.status"></app-status-badge>
+              <app-whatsapp-status-badge
+                *ngIf="appt.consultation?.prescription"
+                [status]="appt.consultation!.prescription!.deliveryStatus"
+                [errorMessage]="appt.consultation!.prescription!.deliveryError"
+              ></app-whatsapp-status-badge>
             </div>
             <div class="text-xs text-slate-600">
               Slot: {{ appt.startTime }} - {{ appt.endTime }} | {{ appt.doctor.user.fullName }} | Type: {{ appt.type }}
@@ -182,13 +187,21 @@ interface SlotOption {
             >
               Share Track Link
             </button>
+            <button
+              *ngIf="appt.consultation?.prescription && (appt.consultation!.prescription!.deliveryStatus === 'FAILED' || appt.consultation!.prescription!.deliveryStatus === 'NOT_SENT')"
+              type="button"
+              (click)="resendRxWhatsapp(appt.consultation!.prescription!.id)"
+              class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              Resend PDF
+            </button>
             <a
               *ngIf="appt.publicTrackingToken"
               [href]="getWhatsAppShareUrl(appt)"
               target="_blank"
-              class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              class="rounded-lg border border-emerald-600 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
             >
-              WhatsApp
+              WhatsApp Link
             </a>
           </div>
         </div>
@@ -228,6 +241,18 @@ export class QueueBoardComponent implements OnInit, OnDestroy {
     this.loadQueue();
     this.loadReferenceData();
     this.subs.add(this.socketService.queueUpdates$.subscribe(() => this.loadQueue()));
+    this.subs.add(
+      this.socketService.prescriptionDeliveryUpdates$.subscribe((evt) => {
+        const appt = this.appointments.find((a) => a.id === evt.appointmentId);
+        if (appt?.consultation?.prescription) {
+          appt.consultation.prescription = {
+            ...appt.consultation.prescription,
+            deliveryStatus: evt.deliveryStatus,
+            deliveryError: evt.deliveryError ?? null,
+          };
+        }
+      })
+    );
   }
 
   loadReferenceData(): void {
@@ -336,6 +361,12 @@ export class QueueBoardComponent implements OnInit, OnDestroy {
   private showCopied(msg: string): void {
     this.copiedMessage = msg;
     setTimeout(() => (this.copiedMessage = ''), 3500);
+  }
+
+  resendRxWhatsapp(prescriptionId: string): void {
+    this.http
+      .post(`${environment.apiUrl}/prescriptions/${prescriptionId}/send-whatsapp`, {})
+      .subscribe(() => this.loadQueue());
   }
 
   ngOnDestroy(): void {

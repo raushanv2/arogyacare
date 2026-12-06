@@ -50,3 +50,21 @@ services:
         value: info
       - key: DEMO_OTP_MODE
         value: "true" # Set to "false" once SMS/WhatsApp webhook is connected
+      - key: WHATSAPP_GRAPH_VERSION
+        value: v21.0
+      - key: WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_BUSINESS_ACCOUNT_ID
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        generateValue: true
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_RX_TEMPLATE_NAME
+        value: clinic_prescription_pdf
+      - key: WHATSAPP_RX_TEMPLATE_LANG
+        value: en
+      - key: WHATSAPP_USE_SESSION_IF_OPEN
+        value: "false"

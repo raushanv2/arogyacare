@@ -15,6 +15,10 @@ import { adminRouter } from './modules/admin/admin.routes';
 import { appointmentsRouter } from './modules/appointments/appointments.routes';
 import { authRouter } from './modules/auth/auth.routes';
 import { billingRouter } from './modules/billing/billing.routes';
+import {
+  consultationRouter,
+  prescriptionsActionRouter,
+} from './modules/consultation/consultation.routes';
 import { emrRouter } from './modules/emr/emr.routes';
 import {
   patientAuthRouter,
@@ -22,6 +26,7 @@ import {
   publicPortalRouter,
 } from './modules/patient-portal/patient-portal.routes';
 import { patientsRouter } from './modules/patients/patients.routes';
+import { whatsappWebhookRouter } from './modules/whatsapp/whatsapp.webhook.routes';
 
 export function createApp() {
   const app = express();
@@ -35,7 +40,15 @@ export function createApp() {
     })
   );
   app.use(compression());
-  app.use(express.json({ limit: '5mb' }));
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req, _res, buf) => {
+        // Capture raw payload buffer for Meta X-Hub-Signature-256 HMAC verification
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser());
   app.use(httpLogger);
@@ -70,6 +83,8 @@ export function createApp() {
   api.use('/patients', patientsRouter);
   api.use('/appointments', appointmentsRouter);
   api.use('/emr', emrRouter);
+  api.use('/consultations', consultationRouter);
+  api.use('/prescriptions', prescriptionsActionRouter);
   api.use('/billing', billingRouter);
   api.use('/public', publicPortalRouter);
   api.use('/patient-auth', patientAuthRouter);
@@ -77,10 +92,13 @@ export function createApp() {
 
   app.use(env.API_PREFIX, api);
 
-  // Patient self-service portal endpoints mounted at /api/* as well
+  // Unified consultation/prescription, patient portal, and webhook routes mounted at /api/*
+  app.use('/api/consultations', consultationRouter);
+  app.use('/api/prescriptions', prescriptionsActionRouter);
   app.use('/api/public', publicPortalRouter);
   app.use('/api/patient-auth', patientAuthRouter);
   app.use('/api/patient', patientPortalRouter);
+  app.use('/api/webhooks/whatsapp', whatsappWebhookRouter);
 
   app.use((_req, res) => {
     res.status(404).json({

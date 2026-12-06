@@ -39,6 +39,7 @@ export const saveConsultationSchema = z.object({
   followUpDate: z.string().optional().nullable(),
   followUpNotes: z.string().max(500).optional().nullable(),
   finalize: z.boolean().default(false),
+  sendToWhatsapp: z.boolean().default(false),
   prescription: z
     .object({
       items: z.array(prescriptionItemInputSchema).default([]),

@@ -64,6 +64,18 @@ const envSchema = z.object({
     .string()
     .transform((v) => v === 'true')
     .default('false'),
+  WHATSAPP_GRAPH_VERSION: z.string().default('v21.0'),
+  WHATSAPP_ACCESS_TOKEN: z.string().optional(),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
+  WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().optional(),
+  WHATSAPP_VERIFY_TOKEN: z.string().optional(),
+  WHATSAPP_APP_SECRET: z.string().optional(),
+  WHATSAPP_RX_TEMPLATE_NAME: z.string().default('clinic_prescription_pdf'),
+  WHATSAPP_RX_TEMPLATE_LANG: z.string().default('en'),
+  WHATSAPP_USE_SESSION_IF_OPEN: z
+    .string()
+    .transform((v) => v === 'true')
+    .default('false'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });
 
